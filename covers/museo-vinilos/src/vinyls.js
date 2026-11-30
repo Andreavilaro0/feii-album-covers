@@ -17,14 +17,7 @@ const IMAGES = import.meta.glob('../../*/public/{cover,sleeve,thumbnail}.{jpg,jp
   import: 'default',
 });
 
-// Portadas oficiales de los álbumes enlazados, en public/locales/<slug>.jpg (768 px). Hacen de relleno hasta que la ruta
-// de cada compañero llegue al registro con su propia portada, que las sustituye sola. Derechos: ver docs/ktx2-note.md.
-const LOCALES = import.meta.glob('../public/locales/*.jpg', { eager: true, query: '?url', import: 'default' });
-
-function localImage(slug) {
-  return (slug && LOCALES[`../public/locales/${slug}.jpg`]) || null;
-}
-
+// D8: only cleared art from each team's covers/<slug>/public/. No commercial locales/ fallbacks.
 function imageFor(slug) {
   for (const base of ['cover', 'sleeve', 'thumbnail']) {
     for (const ext of ['jpg', 'jpeg', 'png', 'svg']) {
@@ -32,7 +25,7 @@ function imageFor(slug) {
       if (url) return url;
     }
   }
-  return slug ? localImage(slug) : null;
+  return null;
 }
 
 /**
