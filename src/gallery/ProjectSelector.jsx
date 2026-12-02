@@ -87,6 +87,11 @@ export default function ProjectSelector() {
                   onClick={() => close()}
                 >
                   <span className="project-select__title">{cover.title}</span>
+                  {cover.authors.length > 0 ? (
+                    <span className="project-select__authors">
+                      {cover.authors.map((handle) => `@${handle}`).join(' · ')}
+                    </span>
+                  ) : null}
                   <span className="project-select__slug">/covers/{cover.slug}</span>
                 </Link>
               </li>

@@ -47,6 +47,11 @@ export default function Home() {
                 />
                 <span className="exhibition__body">
                   <span className="exhibition__title">{cover.title}</span>
+                  {cover.authors.length > 0 ? (
+                    <span className="exhibition__authors">
+                      {cover.authors.map((handle) => `@${handle}`).join(' · ')}
+                    </span>
+                  ) : null}
                   <span className="exhibition__concept">{cover.concept}</span>
                   <span className="exhibition__meta">
                     <span className={`exhibition__readiness exhibition__readiness--${cover.readiness}`}>
