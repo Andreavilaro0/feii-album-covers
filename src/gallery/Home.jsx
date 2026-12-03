@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { covers, missingModules } from './registry.js';
+import SiteNav from './SiteNav.jsx';
 
 /**
  * @param {string} slug
@@ -20,6 +21,8 @@ export default function Home() {
         One complete student-authored endpoint per team at <code>/covers/&lt;slug&gt;</code>. Formats
         vary (DOM, WebGL, hybrid). <code>covers/_studio</code> is a reference, not the expected answer.
       </p>
+
+      <SiteNav />
 
       {missingModules.length > 0 ? (
         <p className="notice warn" role="status">
