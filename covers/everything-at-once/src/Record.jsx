@@ -13,15 +13,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three/webgpu';
 import { Euler, MathUtils, Matrix4, Quaternion, Vector3 } from 'three/webgpu';
-import { color, float, length, mix, sin, uniform, uv, vec3 } from 'three/tsl';
+import { color, float, length, mix, sin, uv, vec3 } from 'three/tsl';
 import { useKTX2Texture } from '../../../src/lib/ktx2.js';
-import { faceMaterial, MIRROR, mirrorMaterial, BACKDROP, BIG, backdropMaterial, useReleaseOnUnmount } from './materials.js';
+import { faceMaterial, mirrorMaterial, BIG, backdropMaterial, useReleaseOnUnmount } from './materials.js';
 import LAYERS from './layers.json';
 import { MEMBERS } from './members.js';
 import Diorama, { FRONT_Z, HALF_FOV_TAN, VIEW_DISTANCE } from './Diorama.jsx';
 import { OUT_SPAN, recordBox } from './frame.js';
-import { coastStep, FACES, TURN } from './turn.js';
-import { AUDIO, BPM } from './heroes.js';
+import { coastStep, FACES } from './turn.js';
+import { BPM } from './heroes.js';
 
 const BACK_URL = new URL('../public/back-uastc.ktx2', import.meta.url).href;
 const LABEL_URL = new URL('../public/label.ktx2', import.meta.url).href;
@@ -81,7 +81,8 @@ function frameCamera(camera, size) {
  * radius down) fits between margins at the top and bottom, and the star moves down off the record's star only as
  * far as that needs. Its lower tips fall either side of the navigation's buttons.
  */
-function placeBackdrop(size, box, cx, cy, unit, e, dt, reduced, clock, rings) {
+function placeBackdrop(runtime, size, box, cx, cy, unit, e, dt, reduced, clock, rings) {
+  const { MIRROR, BACKDROP } = runtime;
   const gap = 1.5 * box.rem;
   const r = Math.min(unit * BIG, (size.height - 2 * gap) / 1.809);
   BACKDROP.unit.value = r / BIG;
@@ -99,14 +100,12 @@ function placeBackdrop(size, box, cx, cy, unit, e, dt, reduced, clock, rings) {
 }
 
 // Record drives the backdrop once it has loaded; until then Backdrop holds the record's first pose.
-let recordDrives = false;
 const POSE = new Matrix4();
 const POSE_P = new Vector3();
 const POSE_Q = new Quaternion();
 const POSE_E = new Euler();
 const ONE = new Vector3(1, 1, 1);
 const VEIL_TIME = 0.8; // s: the record fades in once loaded
-const VEIL = uniform(1); // module scope, like the other uniforms: the lint forbids mutating a hook's value
 
 /**
  * The page behind the record: one full-screen quad, behind everything (depth), drawn after the opaque record and
@@ -114,21 +113,25 @@ const VEIL = uniform(1); // module scope, like the other uniforms: the lint forb
  * from the canvas's first frame, behind the loader, and the page never changes when the record arrives.
  * @param {{ spread: { current: number }, reduced: boolean }} props
  */
-export function Backdrop({ spread, reduced }) {
-  const mat = useMemo(() => backdropMaterial(), []);
-  const veilMat = useMemo(() => backdropMaterial(VEIL), []);
+export function Backdrop({ spread, reduced, runtime }) {
+  const { VEIL } = runtime;
+  const mat = useMemo(() => backdropMaterial(runtime), [runtime]);
+  const veilMat = useMemo(() => backdropMaterial(runtime, VEIL), [runtime, VEIL]);
+  /* eslint-disable react-hooks/immutability -- Synchronize route-owned Three.js state with this scene lifetime. */
   useEffect(() => {
     VEIL.value = 1; // a new visit: the record fades in again once loaded
     return () => {
       mat.dispose();
       veilMat.dispose();
     };
-  }, [mat, veilMat]);
+  }, [mat, veilMat, VEIL]);
+  /* eslint-enable react-hooks/immutability */
   const s = useRef({ w: 0, h: 0, box: null });
   const veilMesh = useRef();
+  /* eslint-disable react-hooks/immutability -- This frame callback updates Three.js uniforms and route-owned render refs. */
   useFrame(({ camera, gl, size }, delta) => {
     gl.domElement.dataset.drawn ??= ''; // the canvas fades in from its first frame (route.css)
-    if (recordDrives) {
+    if (runtime.recordDrives) {
       // The record has loaded: it fades in as the page drawn over it lifts (one extra draw, only while it does).
       VEIL.value = reduced ? 0 : Math.max(0, VEIL.value - Math.min(delta, 0.05) / VEIL_TIME);
       veilMesh.current.visible = VEIL.value > 0;
@@ -147,8 +150,9 @@ export function Backdrop({ spread, reduced }) {
     const [sx, sy] = LAYERS.mirror.centre;
     const c = STAR.set(sx * 2 - 1, sy * 2 - 1, CARD_Z).applyMatrix4(POSE).project(camera);
     const unit = ((st.box.S / 2) * VIEW_DISTANCE) / (VIEW_DISTANCE + e * 0.9);
-    placeBackdrop(size, st.box, ((c.x + 1) / 2) * size.width, ((1 - c.y) / 2) * size.height, unit, e, Math.min(delta, 0.05), reduced, null, false);
+    placeBackdrop(runtime, size, st.box, ((c.x + 1) / 2) * size.width, ((1 - c.y) / 2) * size.height, unit, e, Math.min(delta, 0.05), reduced, null, false);
   });
+  /* eslint-enable react-hooks/immutability */
   return (
     <>
       <mesh name="eao-backdrop" material={mat} renderOrder={1000} frustumCulled={false}>
@@ -165,7 +169,7 @@ const byX = (a, b) => P[a].x - P[b].x || P[a].y - P[b].y;
 const cross = (o, a, b) => (P[a].x - P[o].x) * (P[b].y - P[o].y) - (P[a].y - P[o].y) * (P[b].x - P[o].x);
 
 /** Convex hull (monotone chain) of the 8 projected corners into `TURN.hull` (an 8-point SVG polygon). */
-function writeHull(size) {
+function writeHull(TURN, size) {
   for (let i = 0; i < 8; i++) ORDER[i] = i;
   ORDER.sort(byX);
   let k = 0;
@@ -238,7 +242,8 @@ function useVinylMaterial() {
  *   spread: { current: number }, onHover: (id: string | null) => void, onSelect: (id: string) => void,
  *   onBlank: () => void, onBack: (id: string | null) => void }} props
  */
-export default function Record({ face, out, reduced, active, spread, onHover, onSelect, onBlank, onBack }) {
+export default function Record({ face, out, reduced, active, spread, onHover, onSelect, onBlank, onBack, runtime, turn: turnRef }) {
+  const { MIRROR, BACKDROP } = runtime;
   const back = useKTX2Texture(BACK_URL);
   const label = useKTX2Texture(LABEL_URL);
   const spine = useKTX2Texture(SPINE_URL);
@@ -249,9 +254,9 @@ export default function Record({ face, out, reduced, active, spread, onHover, on
       back: faceMaterial(back),
       label: faceMaterial(label, { transparent: true }),
       spine: faceMaterial(spine),
-      card: mirrorMaterial(fill, sdf, LAYERS.mirror), // the cover's star yellow + the infinity mirror
+      card: mirrorMaterial(runtime, fill, sdf, LAYERS.mirror), // the cover's star yellow + the infinity mirror
     }),
-    [back, label, spine, fill, sdf],
+    [runtime, back, label, spine, fill, sdf],
   );
   const vinyl = useVinylMaterial();
   useReleaseOnUnmount([BACK_URL, LABEL_URL, SPINE_URL, FILL_URL, SDF_URL], [back, label, spine, fill, sdf]);
@@ -262,19 +267,24 @@ export default function Record({ face, out, reduced, active, spread, onHover, on
     },
     [mats, vinyl],
   );
+  /* eslint-disable react-hooks/immutability -- Synchronize route-owned Three.js state with this scene lifetime. */
   useLayoutEffect(() => {
-    recordDrives = true; // the backdrop follows the record from here
+    runtime.recordDrives = true; // the backdrop follows the record from here
     return () => {
-      recordDrives = false;
+      runtime.recordDrives = false;
     };
-  }, []);
+  }, [runtime]);
+  /* eslint-enable react-hooks/immutability */
 
   const tilt = useRef();
   const flip = useRef();
   const disc = useRef();
   const spin = useRef();
   const s = useRef({ rx: 0, ry: 0, out: 0, cam: 0, w: 0, h: 0, box: null });
+  /* eslint-disable react-hooks/immutability -- This frame callback updates Three.js uniforms and route-owned render refs. */
   useFrame(({ pointer, camera, size }, delta) => {
+    const TURN = turnRef.current;
+    const AUDIO = runtime.AUDIO.current;
     const dt = Math.min(delta, 0.05); // back from a hidden tab: no snap, no jump in the vinyl's spin
     const st = s.current;
     if (size.width !== st.w || size.height !== st.h) {
@@ -292,7 +302,7 @@ export default function Record({ face, out, reduced, active, spread, onHover, on
     st.ry = approach(st.ry, sway ? pointer.x * TILT : 0, k, rate);
     // Turning: the drag (or its coast) moves the target; otherwise it is the upright face. The shown
     // orientation follows more slowly than the cursor.
-    coastStep(dt);
+    coastStep(TURN, dt);
     if (still) TURN.target.copy(FACES[face]);
     if (reduced) TURN.q.copy(TURN.target);
     else TURN.q.slerp(TURN.target, 1 - Math.exp(-dt * (TURN.mode === 'drag' ? 12 : 7)));
@@ -338,13 +348,13 @@ export default function Record({ face, out, reduced, active, spread, onHover, on
     const c = STAR.set(sx * 2 - 1, sy * 2 - 1, CARD_Z).applyMatrix4(m).project(camera);
     const unit = ((st.box.S / 2) * VIEW_DISTANCE) / (VIEW_DISTANCE + st.out * pull + e * 0.9);
     const clock = AUDIO.playing ? AUDIO.clock?.() : null;
-    placeBackdrop(size, st.box, ((c.x + 1) / 2) * size.width, ((1 - c.y) / 2) * size.height, unit, e, dt, reduced, clock, clock && out && !reduced);
+    placeBackdrop(runtime, size, st.box, ((c.x + 1) / 2) * size.width, ((1 - c.y) / 2) * size.height, unit, e, dt, reduced, clock, clock && out && !reduced);
     // the disc, for the sound rings
     const dc = STAR.set(st.out * TRAVEL, 0, 0).applyMatrix4(m).project(camera);
     BACKDROP.disc.value.set(((dc.x + 1) / 2) * size.width, ((1 - dc.y) / 2) * size.height);
     if (TURN.hull) {
       for (let i = 0; i < 8; i++) P[i].copy(CORNERS[i]).applyMatrix4(m).project(camera);
-      writeHull(size);
+      writeHull(TURN, size);
     }
     // The disc's screen path from in to out, for pulling it by hand along its own axis.
     const a = Q[0].set(0, 0, 0).applyMatrix4(m).project(camera);
@@ -369,12 +379,15 @@ export default function Record({ face, out, reduced, active, spread, onHover, on
       if (fore.dataset.shown !== shown) fore.dataset.shown = shown;
     }
   });
+  /* eslint-enable react-hooks/immutability */
 
   return (
     <>
     <group ref={tilt}>
       <group ref={flip}>
         <Diorama
+          runtime={runtime}
+          turn={turnRef}
           active={active}
           spread={spread}
           reduced={reduced}
