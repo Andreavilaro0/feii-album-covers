@@ -31,8 +31,7 @@ import {
 } from 'three/tsl';
 import { useKTX2Texture } from '../../../src/lib/ktx2.js';
 import { useReleaseOnUnmount } from './materials.js';
-import { TURN } from './turn.js';
-import { AUDIO, BEAT, BPM, GLOW, HEROES, SHOW, STRUM, SWEEP, UP, clearFor } from './heroes.js';
+import { BPM, HEROES } from './heroes.js';
 
 const COVER_HEIGHT = 8.935; // the Blender cover camera: straight down from this height (cameras.json)
 const TAN_COVER = 18 / 50; // its half field of view: 36 mm sensor, 50 mm lens
@@ -110,7 +109,7 @@ function puffs({ mesh, alpha, n, points }, embers, time, level, glow) {
 /** The hero's unlit material: the painted texture with the riso shift, fading with `show`. `glow` lights the
  *  ember texels (the cigarettes); `glint` = [lo, size] of the mesh's local box adds the sweeping highlight;
  *  `pressed` darkens each mesh by its own userData.pressed (0..1, the controller's buttons). */
-function heroMaterial(map, shift, show, glow, glint, pressed = false) {
+function heroMaterial(map, shift, show, glow, glint, pressed, sweep) {
   // The red and blue taps move only while the riso shift kicks (> 0); at 0 one tap is the same pixel.
   const g = texture(map, uv());
   const shifted = Fn(() => {
@@ -141,7 +140,7 @@ function heroMaterial(map, shift, show, glow, glint, pressed = false) {
     // scattered islands), at SWEEP (0..1 across, outside that range it is off the lens).
     const q = positionLocal.sub(vec3(...glint[0])).div(vec3(...glint[1]));
     const diag = q.x.add(q.y).add(q.z).div(3);
-    rgb = rgb.add(vec3(1, 0.95, 1).mul(smoothstep(0.07, 0, diag.sub(SWEEP).abs()).mul(0.85)));
+    rgb = rgb.add(vec3(1, 0.95, 1).mul(smoothstep(0.07, 0, diag.sub(sweep).abs()).mul(0.85)));
   }
   if (pressed) {
     // one material for every part; the value is read per drawn object
@@ -157,15 +156,16 @@ function heroMaterial(map, shift, show, glow, glint, pressed = false) {
  *   shift: import('three/tsl').UniformNode<number>, rest: { z: number, comp: number, ax: number, ay: number },
  *   viewDistance: number, frontZ: number }} props
  */
-export default function Hero({ name, active, reduced, shift, rest, viewDistance, frontZ }) {
+export default function Hero({ name, active, reduced, shift, rest, viewDistance, frontZ, runtime, turn: turnRef }) {
+  const { BEAT, GLOW, SHOW, STRUM, SWEEP, UP, clearFor } = runtime;
   const spec = HEROES[name];
   const { scene } = useGLTF(spec.glb, false, true);
   const map = useKTX2Texture(spec.tex);
   const show = SHOW[name];
   const glow = GLOW[name];
   const mat = useMemo(
-    () => heroMaterial(map, shift, show, spec.ember ? glow : null, null, !!spec.press),
-    [map, shift, show, glow, spec.ember, spec.press],
+    () => heroMaterial(map, shift, show, spec.ember ? glow : null, null, !!spec.press, SWEEP),
+    [map, shift, show, glow, spec.ember, spec.press, SWEEP],
   );
 
   // Smoke: soft puffs leave each ember, drift up the page and off it towards the viewer, grow and fade.
@@ -235,7 +235,7 @@ export default function Hero({ name, active, reduced, shift, rest, viewDistance,
     mesh.renderOrder = 102; // over the guitar
     mesh.frustumCulled = false; // the vertex shader moves the strips past their box
     return mesh;
-  }, [spec.strings, show]);
+  }, [spec.strings, show, STRUM]);
   useEffect(
     () => () => {
       if (!strings) return;
@@ -334,7 +334,7 @@ export default function Hero({ name, active, reduced, shift, rest, viewDistance,
         scene,
         rig: rig.current,
         beat: BEAT,
-        audio: AUDIO,
+        audio: runtime.AUDIO.current,
         show: SHOW,
         glow: GLOW,
         strum: STRUM,
@@ -357,7 +357,7 @@ export default function Hero({ name, active, reduced, shift, rest, viewDistance,
       }
       rig.current.stick?.quaternion.copy(stickRest);
     };
-  }, [scene, rest, viewDistance, frontZ, spec.swing, spec.bob, spec.place, spec.ember, spec.fold, spec.anchor, spec.press, spec.dpad, spec.stick, name]);
+  }, [scene, rest, viewDistance, frontZ, spec.swing, spec.bob, spec.place, spec.ember, spec.fold, spec.anchor, spec.press, spec.dpad, spec.stick, name, runtime, BEAT, SHOW, UP, GLOW, STRUM]);
 
   const group = useRef();
   useEffect(() => {
@@ -372,7 +372,7 @@ export default function Hero({ name, active, reduced, shift, rest, viewDistance,
       if (spec.glint && (o.name === spec.glint || (o.parent?.name === spec.glint && !o.userData.name))) {
         o.geometry.computeBoundingBox();
         const bb = o.geometry.boundingBox;
-        glint = heroMaterial(map, shift, show, null, [bb.min.toArray(), bb.getSize(new Vector3()).toArray()]);
+        glint = heroMaterial(map, shift, show, null, [bb.min.toArray(), bb.getSize(new Vector3()).toArray()], false, SWEEP);
         o.material = glint;
       }
     }
@@ -380,14 +380,17 @@ export default function Hero({ name, active, reduced, shift, rest, viewDistance,
       mat.dispose();
       glint?.dispose();
     };
-  }, [scene, mat, map, shift, show, spec.glint]);
+  }, [scene, mat, map, shift, show, spec.glint, SWEEP]);
   useReleaseOnUnmount([spec.tex], [map], () => {
     scene.traverse((o) => o.geometry?.dispose());
     useGLTF.clear(spec.glb);
   });
 
   const st = useRef({ show: 0, beat: 0, calm: CALM, time: 0 });
+  /* eslint-disable react-hooks/immutability -- This frame callback updates Three.js uniforms and route-owned render refs. */
   useFrame((_, delta) => {
+    const TURN = turnRef.current;
+    const AUDIO = runtime.AUDIO.current;
     const dt = Math.min(delta, 0.05);
     const s = st.current;
     const R = rig.current;
@@ -516,6 +519,7 @@ export default function Hero({ name, active, reduced, shift, rest, viewDistance,
     }
     g.matrixWorldNeedsUpdate = true;
   });
+  /* eslint-enable react-hooks/immutability */
 
   return (
     <group ref={group} matrixAutoUpdate={false} visible={false}>

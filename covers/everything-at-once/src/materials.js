@@ -9,12 +9,34 @@ import {
   uv, vec2, vec3, vec4, length, max, mix, sign, smoothstep, step,
 } from 'three/tsl';
 
+/** One route's shader uniforms; material factories retain only this instance. */
+export function createMaterialState() {
+  const MIRROR = {
+    amount: uniform(0),
+    cam: uniform(new THREE.Vector3(0, 0, 3)),
+    tint: uniform(new THREE.Color('#3a1457')),
+    tintMix: uniform(0),
+    shimmer: uniform(0), // the lights' travelling shimmer phase, 0..2pi (held still under reduced motion)
+  };
+  const BACKDROP = {
+    centre: uniform(new THREE.Vector2()), // the star's centre on screen, CSS px from the top left
+    unit: uniform(100), // CSS px per sleeve unit at the record's distance
+    view: uniform(new THREE.Vector2(1, 1)), // the canvas, CSS px
+    rush: uniform(0), // the opening: 1 = the star starts 1.6x larger, 0 = settled
+    time: uniform(0), // s, for the sparkles, dust and grain (held still under reduced motion)
+    pulse: uniform(0), // 0..1: the star's beat (a kick per beat with a song, a slow breath in silence)
+    beat: uniform(0), // the song's beat position: one sound ring leaves the disc per beat
+    rings: uniform(0), // 0..1: the sound rings' strength (the vinyl out and playing)
+    disc: uniform(new THREE.Vector2()), // the disc's centre on screen, CSS px
+  };
+  return { MIRROR, BACKDROP, RECEDE: uniform(0) };
+}
+
 /**
  * How far the backdrop (the star's yellow and its lettering) recedes while a member is selected, 0..1.
  * Driven by Diorama.jsx; the same darkening and desaturation as a blurred side, without the blur, so the
  * title stays readable and the selected piece is the only bright thing on the page.
  */
-export const RECEDE = uniform(0);
 const recede = (rgb, k) => mix(rgb, vec3(rgb.dot(vec3(0.299, 0.587, 0.114))), k.mul(0.45)).mul(k.mul(-0.2).add(1));
 
 /**
@@ -39,7 +61,8 @@ const recede = (rgb, k) => mix(rgb, vec3(rgb.dot(vec3(0.299, 0.587, 0.114))), k.
  * @param {{ shift: import('three/tsl').UniformNode<number>, blur: import('three/tsl').UniformNode<number>,
  *   clip: import('three/tsl').UniformNode<import('three').Vector4>, lift: import('three/tsl').UniformNode<number> }} u
  */
-export function layerMaterial(map, u, seed = 0, backdrop = false, plate = null, plateMix = null) {
+export function layerMaterial(state, map, u, seed = 0, backdrop = false, plate = null, plateMix = null) {
+  const { RECEDE } = state;
   const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
   // The blur and the tear only run while in use: both are branches on a uniform (the same for every
   // pixel), so a side at rest pays for three taps, not for twelve plus five octaves of noise. Six
@@ -127,13 +150,7 @@ export function faceMaterial(map, opts = {}) {
  * - `cam`: the camera in the card plane's own space (the plane spans -1..1, z = 0).
  * - `tint` / `tintMix`: the echoes take the active member's colour instead of the purple ink.
  */
-export const MIRROR = {
-  amount: uniform(0),
-  cam: uniform(new THREE.Vector3(0, 0, 3)),
-  tint: uniform(new THREE.Color('#3a1457')),
-  tintMix: uniform(0),
-  shimmer: uniform(0), // the lights' travelling shimmer phase, 0..2pi (held still under reduced motion)
-};
+
 const ECHOES = 8; // N reflections
 // Depth of echo k: 0.04 k + 0.012 k^2 (sleeve units; the camera sits ~2.8 away). Dense near the rim, so a turn never
 // slides the first echo far off Karu's edge (a strip of plain yellow at the tip, user 8 Nov); ~1.1 deep at k = 8.
@@ -148,13 +165,13 @@ const LIGHT = 1.4; // a light's bright core radius, in SDF texels (its halo reac
  * shimmer running around the star and down the echoes) and the signed distance `d` (texels, + inside).
  * `aa` = SDF texels per screen pixel at that echo; `k` = the echo's index, from 1.
  */
-function starEcho(sdf, { range, dot, centre }, q, k, aa, reg) {
+function starEcho(sdf, { range, dot, centre }, q, k, aa, reg, shimmer) {
   const signed = (v) => v.mul(255).sub(128).mul(range / 127);
   const line = (d) => smoothstep(LINE, aa.add(LINE), d.abs()).oneMinus();
   const f = texture(sdf, q);
   const d = signed(f.r);
   const around = atan(q.y.sub(centre[1]), q.x.sub(centre[0]));
-  const twinkle = sin(around.mul(5).add(MIRROR.shimmer).sub(k.mul(0.8))).mul(0.4).add(0.6);
+  const twinkle = sin(around.mul(5).add(shimmer).sub(k.mul(0.8))).mul(0.4).add(0.6);
   const ld = f.g.mul(dot);
   return {
     d,
@@ -181,7 +198,8 @@ function starEcho(sdf, { range, dot, centre }, q, k, aa, reg) {
  *   outline); G distance to the nearest light, 0..`dot`
  * @param {{ size: number, range: number, dot: number, centre: number[] }} spec layers.json `mirror`
  */
-export function mirrorMaterial(fill, sdf, spec) {
+export function mirrorMaterial(state, fill, sdf, spec) {
+  const { MIRROR, RECEDE } = state;
   const { size, range, centre } = spec;
   // KTX2Loader makes uncompressed data a nearest-filtered DataTexture: the echoes need the distance interpolated.
   sdf.minFilter = sdf.magFilter = THREE.LinearFilter;
@@ -216,7 +234,7 @@ export function mirrorMaterial(fill, sdf, spec) {
       const onCard = step(0, q.x).mul(step(q.x, 1)).mul(step(0, q.y)).mul(step(q.y, 1)).mul(inStar);
       const aa = px.mul(t.add(1)); // an echo's texels per pixel grow with its depth
       const weight = pow(float(FALL), k.sub(1)).mul(onCard).mul(a);
-      const e = starEcho(sdf, spec, q, k, aa, reg);
+      const e = starEcho(sdf, spec, q, k, aa, reg, MIRROR.shimmer);
       const lit = pow(float(FALL), k.sub(1)).mul(onCard);
       core.addAssign(e.core.mul(lit));
       glow.addAssign(e.glow.mul(lit));
@@ -237,17 +255,7 @@ export function mirrorMaterial(fill, sdf, spec) {
 }
 
 /** The page behind the record (Record.jsx writes these every frame). */
-export const BACKDROP = {
-  centre: uniform(new THREE.Vector2()), // the star's centre on screen, CSS px from the top left
-  unit: uniform(100), // CSS px per sleeve unit at the record's distance
-  view: uniform(new THREE.Vector2(1, 1)), // the canvas, CSS px
-  rush: uniform(0), // the opening: 1 = the star starts 1.6x larger, 0 = settled
-  time: uniform(0), // s, for the sparkles, dust and grain (held still under reduced motion)
-  pulse: uniform(0), // 0..1: the star's beat (a kick per beat with a song, a slow breath in silence)
-  beat: uniform(0), // the song's beat position: one sound ring leaves the disc per beat
-  rings: uniform(0), // 0..1: the sound rings' strength (the vinyl out and playing)
-  disc: uniform(new THREE.Vector2()), // the disc's centre on screen, CSS px
-};
+
 const SPARKS = 12; // Karu's four-point glints around the star
 const DUST = 28; // specks drifting up
 const RING_GAP = 90; // px between sound rings
@@ -280,7 +288,8 @@ const sdStar = Fn(([p0, r, rf]) => {
  * `veil` (a 0..1 uniform) makes the same page a veil drawn over everything with that opacity: the record fades in
  * under it as it lifts (Record.jsx Backdrop), the same pixels as the page itself.
  */
-export function backdropMaterial(veil = null) {
+export function backdropMaterial(state, veil = null) {
+  const { MIRROR, BACKDROP, RECEDE } = state;
   const m = new THREE.MeshBasicNodeMaterial(veil ? { depthWrite: false, depthTest: false, transparent: true } : { depthWrite: false });
   // The quad is the clip rect at the far end of the depth range: drawn after the opaque record (Record.jsx), it
   // fails the depth test wherever the record already covers the page, so those pixels skip this shader.

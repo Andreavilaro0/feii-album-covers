@@ -14,3 +14,7 @@ All illustrations, cover included: [Karu](https://www.linkedin.com/in/laura-carv
 | [`docs/shader-note.md`](docs/shader-note.md) | The authored shader |
 | [`docs/ktx2-note.md`](docs/ktx2-note.md) | Texture encoding, bytes, rights |
 | [`docs/ai-3d-merge-log.md`](docs/ai-3d-merge-log.md) | AI merge decisions (ACCEPT / REJECT / ESCALATE) |
+
+## State ownership
+
+`useTurn` owns each route's gesture ref, pointer handlers and DOM hit-zone bindings. `turn.js` contains the gesture calculations and takes that instance explicitly. `useTransport` owns the audio engine, its status and audio clock ref, and closes the engine on unmount. `sceneState.js` creates the route's hero, mirror and backdrop uniforms; scene components receive them explicitly. Animation frames update these render objects without scheduling React updates.

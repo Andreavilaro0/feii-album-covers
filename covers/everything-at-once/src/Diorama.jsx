@@ -8,15 +8,13 @@
 
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { PlaneGeometry, Vector4 } from 'three/webgpu';
-import { uniform } from 'three/tsl';
+import { PlaneGeometry } from 'three/webgpu';
 import { useKTX2Texture } from '../../../src/lib/ktx2.js';
-import { layerMaterial, RECEDE, useReleaseOnUnmount } from './materials.js';
+import { layerMaterial, useReleaseOnUnmount } from './materials.js';
 import { MEMBERS } from './members.js';
 import LAYERS from './layers.json'; // scripts/route_assets.py
-import { TURN } from './turn.js';
 import Hero from './Hero.jsx';
-import { BEAT, clearFor, HEROES, SHOW } from './heroes.js';
+import { HEROES } from './heroes.js';
 
 /** Tangent of the camera's half field of view: the Blender cover camera's (36 mm sensor, 50 mm lens, 39.6 deg).
  *  The heroes then register to Karu's drawing with their true proportions (Hero.jsx); with the earlier 30 deg
@@ -43,14 +41,6 @@ const URLS = {
 // Under-plates: a side with its drawn hero removed, shown while that hero performs in 3D (route_assets.py).
 const PLATES = Object.fromEntries(Object.keys(HEROES).map((n) => [n, new URL(`../public/layer-${n}-plate.ktx2`, import.meta.url).href]));
 const MAP_URL = new URL('../public/sides-map.png', import.meta.url).href;
-// One pair of uniforms per layer, at module scope: the lint forbids mutating a hook's return value,
-// and one diorama exists at a time.
-const uniforms = (blur) => ({ shift: uniform(0), blur: uniform(blur), clip: uniform(new Vector4(0, 0, 1, 1)), lift: uniform(0) });
-const U = Object.fromEntries(Object.keys(URLS).map((n) => [n, uniforms(0)]));
-// The page under a lifted side: the same art left in place, blurred and dimmed like the other sides, so the
-// enlarged piece never leaves gaps (a concave side scaled about its anchor no longer covers its own outline).
-const GHOST = Object.fromEntries(Object.keys(URLS).map((n) => [n, uniforms(1)]));
-
 /** Smoothly approach a target (critically damped enough for UI motion). */
 // Lands exactly on the target: blur and lift > 0 switch on the costly shader branches (materials.js).
 const approach = (v, target, dt, rate) => {
@@ -70,7 +60,8 @@ function boxPlane([u0, v0, u1, v1] = [0, 0, 1, 1]) {
 const LIFT_PAD = 0.06; // uv, on top of the box's own 0.04
 const padBox = ([u0, v0, u1, v1], d) => [Math.max(0, u0 - d), Math.max(0, v0 - d), Math.min(1, u1 + d), Math.min(1, v1 + d)];
 
-function Layer({ name, active, spread, reduced }) {
+function Layer({ name, active, spread, reduced, runtime, turn: turnRef }) {
+  const { U, GHOST, SHOW, BEAT, RECEDE, clearFor } = runtime;
   const [visited, setVisited] = useState(active === name);
   if (active === name && !visited) setVisited(true);
   const map = useKTX2Texture(URLS[name]);
@@ -78,10 +69,10 @@ function Layer({ name, active, spread, reduced }) {
   const plateMap = useKTX2Texture(PLATES[name] ?? URLS[name]);
   const plate = PLATES[name] ? plateMap : null;
   const mat = useMemo(
-    () => layerMaterial(map, U[name], Object.keys(URLS).indexOf(name) * 13, name === 'star', plate, SHOW[name]),
-    [map, plate, name],
+    () => layerMaterial(runtime, map, U[name], Object.keys(URLS).indexOf(name) * 13, name === 'star', plate, SHOW[name]),
+    [runtime, U, SHOW, map, plate, name],
   );
-  const ghostMat = useMemo(() => layerMaterial(map, GHOST[name], 0, false, plate, SHOW[name]), [map, plate, name]);
+  const ghostMat = useMemo(() => layerMaterial(runtime, map, GHOST[name], 0, false, plate, SHOW[name]), [runtime, GHOST, SHOW, map, plate, name]);
   useEffect(
     () => () => {
       mat.dispose();
@@ -109,7 +100,9 @@ function Layer({ name, active, spread, reduced }) {
   }, [info.depth, ax, ay]);
   const s = useRef({ lift: 0, grow: 1, blur: 0, kick: 0, was: active });
 
+  /* eslint-disable react-hooks/immutability -- This frame callback updates Three.js uniforms and route-owned render refs. */
   useFrame((_, delta) => {
+    const TURN = turnRef.current;
     const dt = Math.min(delta, 0.05); // back from a hidden tab: no snap
     const st = s.current;
     const mine = active === name;
@@ -153,6 +146,7 @@ function Layer({ name, active, spread, reduced }) {
     g.position.set(0, 0, zr - 0.0005);
     g.scale.setScalar(cr); // at rest it sits exactly on the sleeve square (its box of it): its clip stays the full uv rect
   });
+  /* eslint-enable react-hooks/immutability */
 
   const order = 1 + Math.round(info.depth * 10);
   return (
@@ -164,6 +158,8 @@ function Layer({ name, active, spread, reduced }) {
         {HEROES[name] && visited && (
           <Suspense fallback={null}>
             <Hero
+              runtime={runtime}
+              turn={turnRef}
               name={name}
               active={active}
               reduced={reduced}
@@ -184,7 +180,7 @@ function Layer({ name, active, spread, reduced }) {
  *   onHover: (id: string | null) => void, onSelect: (id: string) => void, onBlank: () => void,
  *   selectable: boolean }} props
  */
-export default function Diorama({ active, spread, reduced, onHover, onSelect, onBlank, selectable }) {
+export default function Diorama({ active, spread, reduced, onHover, onSelect, onBlank, selectable, runtime, turn }) {
   const sides = useRef(null);
   useEffect(() => {
     let live = true;
@@ -219,7 +215,7 @@ export default function Diorama({ active, spread, reduced, onHover, onSelect, on
   return (
     <group>
       {Object.keys(URLS).map((n) => (
-        <Layer key={n} name={n} active={active} spread={spread} reduced={reduced} />
+        <Layer key={n} runtime={runtime} turn={turn} name={n} active={active} spread={spread} reduced={reduced} />
       ))}
       {/* Hit plane over the whole front: the side under the pointer comes from the side map. Hovering a side
           only shows the hand cursor; a click selects it (on the front, vinyl in or out), elsewhere it is blank. */}

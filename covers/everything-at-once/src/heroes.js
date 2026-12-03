@@ -82,25 +82,17 @@ export const HEROES = {
     fit: { rot: -0.00661, scale: 0.94819, shift: [-0.03886, -0.03258] },
   },
 };
-const each = (f) => Object.fromEntries(Object.keys(HEROES).map((n) => [n, f()]));
-
-/** Riso kick on the beat (Diorama's layer adds it to its own shift). */
-export const BEAT = each(() => 0);
-/** 0 = the drawing, 1 = the under-plate with the 3D hero over it (Hero.jsx drives it, the layer reads it). */
-export const SHOW = each(() => uniform(0));
-/** How far each hero is up, 0..1 (Hero.jsx writes it): a newly selected side waits until the last hero is down. */
-export const UP = each(() => 0);
-/** No other hero is still drawn (switching members: the new side and hero wait, or the last one showed through). */
-export const clearFor = (name) => Object.keys(UP).every((n) => n === name || UP[n] === 0);
-/** The ember's breathing glow, 0..1 (Hero.jsx drives it; only heroes with `ember` read it). */
-export const GLOW = each(() => uniform(0));
-/** Where the lens glint is across the lenses (Hero.jsx drives it; one hero performs at a time). */
-export const SWEEP = uniform(-1);
-/** How hard the guitar's strings vibrate, 0..1 (Hero.jsx drives it on the beat, only with the music on). */
-export const STRUM = uniform(0);
-/**
- * Whether a song is audible, and its clock (Route.jsx writes both): the beat's riso kick runs only with the
- * music on, and the heroes play on the song's beat.
- * @type {{ playing: boolean, clock: (() => { bpm: number, beat: number } | null) | null }}
- */
-export const AUDIO = { playing: false, clock: null };
+/** Uniforms and presentation state belong to one mounted route. */
+export function createHeroState() {
+  const each = (f) => Object.fromEntries(Object.keys(HEROES).map((name) => [name, f()]));
+  const UP = each(() => 0);
+  return {
+    UP,
+    BEAT: each(() => 0),
+    SHOW: each(() => uniform(0)),
+    GLOW: each(() => uniform(0)),
+    SWEEP: uniform(-1),
+    STRUM: uniform(0),
+    clearFor: (name) => Object.keys(UP).every((id) => id === name || UP[id] === 0),
+  };
+}

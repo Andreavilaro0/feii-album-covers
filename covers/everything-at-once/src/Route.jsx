@@ -13,16 +13,15 @@ import * as THREE from 'three/webgpu';
 import { withinCeiling } from '../../../src/lib/budget.js';
 import usePrefersReducedMotion from '../../../src/lib/usePrefersReducedMotion.js';
 import { CEILING } from './budget.js';
-import { createTransport } from './audio.js';
-import { AUDIO, UP } from './heroes.js';
+import useTransport from './useTransport.js';
+import useTurn from './useTurn.js';
+import { createSceneState } from './sceneState.js';
 import { MEMBERS, TRACKS } from './members.js';
 import { TEXT } from './text.js';
 import Record, { Backdrop } from './Record.jsx';
-import { MIRROR } from './materials.js';
 import { FOV, FRONT_Z, VIEW_DISTANCE } from './Diorama.jsx';
 import { recordBox } from './frame.js';
 import RouteBudgetProbe from './RouteBudgetProbe.jsx';
-import { move, press, release, resetTurn, TURN } from './turn.js';
 import './route.css';
 
 // The canvas fills the viewport: the device's ratio, capped at 1.5, and stepped down to 1.25, then 1 while the
@@ -71,27 +70,6 @@ const stageEvents = (store) => ({
   },
 });
 
-/** A hit polygon's SVG point slots, written by Record every frame: the sleeve's projected outline (8 points)
- *  and the vinyl zone (4). */
-const bindZone = (key, n) => (el) => {
-  if (!el) return;
-  // StrictMode attaches the ref twice: top up to n slots instead of appending n each time
-  while (el.points.numberOfItems < n) el.points.appendItem(el.ownerSVGElement.createSVGPoint());
-  TURN[key] = el.points;
-  return () => {
-    TURN[key] = null;
-  };
-};
-const bindHull = bindZone('hull', 8);
-/** The member foreground: Record writes whether it shows. */
-const bindFore = (el) => {
-  TURN.fore = el;
-  return () => {
-    TURN.fore = null;
-  };
-};
-const bindVinyl = bindZone('vinylZone', 4);
-
 // Local Phase A probes (src/probe/, git-ignored), dev server only: ?probe=<name> loads ./probe/<Name>Probe.jsx.
 // The DEV guard keeps them out of production builds even when the files exist locally.
 const PROBES = import.meta.env.DEV ? import.meta.glob('./probe/*Probe.jsx') : {};
@@ -132,7 +110,7 @@ function Ready({ onReady }) {
 /** The first-visit opening: the layers spread from flat to their depths in one second. Timed from its
  *  first rendered frame (the frame after the textures upload can be long), in real time. Then the guidance:
  *  the disc peeks out and back twice (a visual hint only: nothing comes out, nothing plays). */
-function Opening({ spreadRef, runningRef, guideRef }) {
+function Opening({ spreadRef, runningRef, guideRef, setHint }) {
   const start = useRef(0);
   useFrame(({ clock }) => {
     if (runningRef.current) {
@@ -150,10 +128,10 @@ function Opening({ spreadRef, runningRef, guideRef }) {
     if (t >= PEEKS * PEEK_TIME) {
       // done: checked first, or the frame that ends the last peek read as the start of another and left it out
       guideRef.current = 0;
-      TURN.hint = false;
+      setHint(false);
       return;
     }
-    TURN.hint = t > 0 && t % PEEK_TIME < PEEK_TIME / 2;
+    setHint(t > 0 && t % PEEK_TIME < PEEK_TIME / 2);
   });
   return null;
 }
@@ -180,15 +158,23 @@ function CoverRoute() {
   const opening = useRef(false);
   const guide = useRef(0); // when the guidance started (0: not running)
   const pendingOpening = useRef(false);
-  const flickedAt = useRef(0); // when the last drag ended: its pointer-up/click is not a tap
-  const [sound, setSound] = useState({ state: 'off', song: null });
-  useEffect(() => {
-    AUDIO.playing = sound.state === 'playing';
-    return () => {
-      AUDIO.playing = false;
-    };
-  }, [sound.state]);
-  const transport = useRef(null);
+  const { sound, transport, unlock, audioRef } = useTransport({ out, song: byId(pinned)?.song ?? null });
+  const [runtime] = useState(() => createSceneState(audioRef));
+  const setRecordOut = useCallback((value) => {
+    if (value) unlock();
+    setOut(value);
+  }, [unlock]);
+  const vinylAction = (retry = false) => {
+    if (out && retry && sound.state === 'blocked') unlock();
+    else if (out) setRecordOut(false);
+    else {
+      setFace('front');
+      setRecordOut(true);
+    }
+  };
+  const { turn: TURN, bindHull, bindVinyl, bindFore, setHint, setPeek, recentlyDragged, pointAt, onPointerDown, onPointerMove, endTurn } = useTurn({
+    stage, face, reduced, unlock, onVinylTap: vinylAction, setRecordOut, setFace,
+  });
 
   // The opening: consumed as soon as it starts (also when reduced motion skips it), so leaving and
   // coming back in the same session never replays it.
@@ -207,8 +193,8 @@ function CoverRoute() {
     opening.current = false;
     pendingOpening.current = false;
     guide.current = 0;
-    TURN.hint = false;
-  }, []);
+    setHint(false);
+  }, [setHint]);
   const onReady = useCallback(() => {
     setReady(true);
     if (pendingOpening.current) {
@@ -238,25 +224,23 @@ function CoverRoute() {
   }, []);
   useEffect(() => {
     document.documentElement.classList.add('route-everything-at-once');
-    resetTurn(); // one record at a time: the gesture state is module-level
     return () => {
-      resetTurn();
       document.documentElement.classList.remove('route-everything-at-once');
     };
   }, []);
   useEffect(() => {
     if (!debug) return;
-    window.__eaoTurn = TURN; // scripts/route-check.mjs reads the gesture state
+    window.__eaoTurn = TURN.current; // scripts/route-check.mjs reads the gesture state
     window.__eaoAudio = transport; // ... and which songs are sounding
-    window.__eaoMirror = MIRROR; // ... and the mirror's uniforms
-    window.__eaoUp = UP; // ... and how far each hero is up
+    window.__eaoMirror = runtime.MIRROR; // ... and the mirror's uniforms
+    window.__eaoUp = runtime.UP; // ... and how far each hero is up
     return () => {
       delete window.__eaoTurn;
       delete window.__eaoAudio;
       delete window.__eaoMirror;
       delete window.__eaoUp;
     };
-  }, [debug]);
+  }, [debug, runtime, TURN, transport]);
   // The poster takes the record's rest box (recordBox, as Record frames the camera), so the swap to 3D never jumps.
   useLayoutEffect(() => {
     const el = stage.current;
@@ -270,61 +254,25 @@ function CoverRoute() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  useEffect(() => () => (document.body.style.cursor = ''), []);
-
-  // The record's sound: out plays the retained member's song (or the interlude), in pauses.
-  useEffect(() => {
-    const t = createTransport(setSound);
-    transport.current = t;
-    AUDIO.clock = t.clock;
-    return () => {
-      AUDIO.clock = null;
-      t.close();
-      transport.current = null;
-    };
-  }, []);
-  useEffect(() => transport.current?.setOn(out), [out]);
-  useEffect(() => transport.current?.setSong(byId(pinned)?.song ?? null), [pinned]);
-  /** Out or in. Called from the visitor's own gesture or key, so the sound is unlocked right there. */
-  const setRecordOut = useCallback((v) => {
-    if (v) transport.current?.unlock();
-    setOut(v);
-  }, []);
-
   const dismiss = useCallback(() => {
     setPinned(null);
   }, []);
   /** Choose a member: from the back, return to the front first. The vinyl stays where it is. */
   const choose = useCallback((id, toggle = true) => {
-    if (Date.now() - flickedAt.current < 300) return; // the pointer-up that ended a flick is not a tap
+    if (recentlyDragged()) return; // the pointer-up that ended a flick is not a tap
     setFace('front');
     setPinned((p) => (toggle && p === id ? null : id));
-  }, []);
-  /** The pointer over a member's side: a hand cursor says it can be clicked. */
-  const pointAt = (id) => {
-    document.body.style.cursor = id && TURN.mode === 'idle' ? 'pointer' : '';
-  };
-  // Turning keeps the vinyl where it is: extraction survives a turn.
-  const turnOver = () => setFace((v) => (v === 'front' ? 'back' : 'front'));
-  /** The vinyl's action: put an extracted disc away from either face (or retry blocked sound on it);
-   *  extraction starts from the front. */
-  const vinylAction = (retry = false) => {
-    if (out && retry && sound.state === 'blocked') transport.current?.unlock();
-    else if (out) setRecordOut(false);
-    else {
-      setFace('front');
-      setRecordOut(true);
-    }
-  };
+  }, [recentlyDragged]);
+  const turnOver = () => setFace((value) => (value === 'front' ? 'back' : 'front'));
   // A click on the front that is not a member: with the vinyl out it goes back in.
   const onBlank = () => {
-    if (Date.now() - flickedAt.current < 300) return;
+    if (recentlyDragged()) return;
     if (out) setRecordOut(false);
   };
   // A click on the back: one of the five assigned titles picks its member (and turns to the front, the disc
   // staying where it is); anywhere else returns an extracted disc.
   const onBack = (id) => {
-    if (Date.now() - flickedAt.current < 300) return;
+    if (recentlyDragged()) return;
     if (id) choose(id, false);
     else if (out) setRecordOut(false);
   };
@@ -349,36 +297,6 @@ function CoverRoute() {
       vinylAction();
     }
   };
-
-  // Drag-to-turn: a gesture starts only on the sleeve's projected polygon, which owns one pointer (the
-  // first) through release; elsewhere the page scrolls and pinch-zoom stays native.
-  const onPointerDown = (e) => {
-    stage.current?.focus({ preventScroll: true }); // so Escape after a canvas selection reaches the route
-    // off the record, a second finger, or not the primary button (a context menu can swallow its pointerup)
-    const zone = e.target.dataset?.hit;
-    if (!zone || TURN.id !== -1 || e.button !== 0) return;
-    // a mouse pull ends on pointerup, which is not a user activation: unlock on the press (silent while in)
-    if (zone === 'vinyl') transport.current?.unlock();
-    press(e, face, zone);
-    e.target.setPointerCapture(e.pointerId);
-  };
-  const onPointerMove = (e) => {
-    // the mouse button came up where we never heard it: end the gesture as cancelled
-    if (e.pointerType === 'mouse' && e.buttons === 0 && e.pointerId === TURN.id) return endTurn(e, true);
-    if (move(e)) pointAt(null);
-  };
-  const endTurn = (e, cancel) => {
-    const r = release(e, cancel, reduced);
-    if (!r) return;
-    if ('tap' in r) {
-      if (r.tap === 'vinyl') vinylAction(true); // the sleeve's own click (front or back) decides the rest
-      return;
-    }
-    flickedAt.current = Date.now();
-    if ('out' in r) setRecordOut(r.out);
-    else setFace(r.face);
-  };
-
 
   return (
     <main ref={root} className="eao" lang={lang} data-ready={ready || failed} onKeyDown={onKeyDown} onPointerDownCapture={settle}>
@@ -428,9 +346,11 @@ function CoverRoute() {
               }}
             >
               {/* outside Suspense: the page's background is there from the first frame, behind the loader */}
-              <Backdrop spread={spread} reduced={reduced} />
+              <Backdrop runtime={runtime} spread={spread} reduced={reduced} />
               <Suspense fallback={null}>
                 <Record
+                  runtime={runtime}
+                  turn={TURN}
                   face={face}
                   out={out}
                   reduced={reduced}
@@ -443,7 +363,7 @@ function CoverRoute() {
                 />
                 <Ready onReady={onReady} />
               </Suspense>
-              <Opening spreadRef={spread} runningRef={opening} guideRef={guide} />
+              <Opening setHint={setHint} spreadRef={spread} runningRef={opening} guideRef={guide} />
               <RouteBudgetProbe onSample={debug ? setBudget : undefined} fps={fps} debug={debug} />
               <PerformanceMonitor factor={1} step={0.5} bounds={FPS_BOUNDS} onChange={(m) => setDpr(dprFor(m))} />
             </Canvas>}
@@ -453,8 +373,8 @@ function CoverRoute() {
             <polygon
               ref={bindVinyl}
               data-hit="vinyl"
-              onPointerEnter={(e) => (TURN.peek = e.pointerType === 'mouse')}
-              onPointerLeave={() => (TURN.peek = false)}
+              onPointerEnter={(e) => setPeek(e.pointerType === 'mouse')}
+              onPointerLeave={() => setPeek(false)}
             />
           </svg>
         </div>
@@ -518,7 +438,7 @@ function CoverRoute() {
             {out ? t.putAway : t.slideOut}
           </button>
           {sound.state === 'blocked' && (
-            <button type="button" onClick={() => transport.current?.unlock()}>
+            <button type="button" onClick={() => unlock()}>
               {t.retry}
             </button>
           )}
